@@ -15,6 +15,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const data = join(root, 'target', 'browser-check', `${Date.now()}`)
 await mkdir(data, { recursive: true })
 await mkdir(join(data, 'screenshots'), { recursive: true })
+const downloadDirectory = join(data, 'downloads')
+await mkdir(downloadDirectory)
 // Exercise the legacy format without touching any real workspace configuration.
 const legacyConfig = JSON.stringify({ version: 1, webEntries: [], pluginDirectories: [], defaultProxy: { mode: 'system' } })
 await writeFile(join(data, 'workspace.json'), legacyConfig)
@@ -83,9 +85,59 @@ async function connectProfile(directory, predicate, label) {
 
 let visits = 0
 const fixtureRequests = []
+const attachmentName = 'oriel-check-attachment.txt'
+const slowDownload = Buffer.alloc(2 * 1024 * 1024, 0x61)
+const recoveredDownload = Buffer.alloc(1024 * 1024, 0x62)
+let recoverInterruptedDownload = false
+function attachment(response, name, body) {
+  response.writeHead(200, {
+    'content-type': 'application/octet-stream',
+    'content-disposition': `attachment; filename="${name}"`,
+    'content-length': Buffer.byteLength(body),
+  })
+  response.end(body)
+}
 const fixture = createServer((request, response) => {
   visits++
   fixtureRequests.push(request.url)
+  if (request.url === '/download/attachment') return attachment(response, attachmentName, 'first attachment')
+  if (request.url === '/download/duplicate') return attachment(response, attachmentName, 'second attachment')
+  if (request.url === '/download/popup') return attachment(response, 'oriel-check-popup.txt', 'popup attachment')
+  if (request.url === '/download/authenticated' && request.method === 'POST' && request.headers.cookie?.includes('entry_cookie=first')) {
+    request.resume()
+    return attachment(response, 'oriel-check-post.txt', 'authenticated POST export')
+  }
+  if (request.url === '/download/interrupted') {
+    if (recoverInterruptedDownload) return attachment(response, 'oriel-check-interrupted.txt', recoveredDownload)
+    response.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="oriel-check-interrupted.txt"',
+      'content-length': 1024 * 1024,
+    })
+    response.write('incomplete')
+    setTimeout(() => response.destroy(), 100)
+    return
+  }
+  if (request.url === '/download/slow') {
+    const start = Number(request.headers.range?.match(/^bytes=(\d+)-/)?.[1] ?? 0)
+    response.writeHead(start ? 206 : 200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="oriel-check-slow.bin"',
+      'content-length': slowDownload.length - start,
+      'accept-ranges': 'bytes',
+      etag: '"oriel-check-slow"',
+      ...(start ? { 'content-range': `bytes ${start}-${slowDownload.length - 1}/${slowDownload.length}` } : {}),
+    })
+    let offset = start
+    const timer = setInterval(() => {
+      const end = Math.min(offset + 32768, slowDownload.length)
+      response.write(slowDownload.subarray(offset, end))
+      offset = end
+      if (end === slowDownload.length) response.end()
+    }, 95)
+    response.on('close', () => clearInterval(timer))
+    return
+  }
   if (request.url === '/signed-in') { response.writeHead(200, { 'content-type': 'text/html' }); response.end('<title>Signed in</title>Signed in'); return }
   if (request.url === '/authenticate') { request.resume(); response.writeHead(303, { location: '/signed-in' }); response.end(); return }
   response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -96,6 +148,9 @@ const fixtureUrl = `http://127.0.0.1:${fixturePort}`
 const proxyRequests = []
 const proxy = createServer((request, response) => {
   proxyRequests.push(request.url)
+  if (request.url === 'http://oriel-proxy.test/download/proxied') {
+    return attachment(response, 'oriel-check-proxy.txt', 'proxied plug-in download')
+  }
   response.writeHead(200, { 'content-type': 'text/html' }); response.end('<title>HTTP proxy reached</title>HTTP proxy reached')
 })
 const proxyPort = await listen(proxy)
@@ -174,11 +229,72 @@ try {
   const overlay = await connectProfile(join(data, 'shell'), undefined, 'overlay')
   connections.push(overlay)
   const invoke = (command, args = {}) => shell.evaluate(`window.__TAURI__.core.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`)
+  const downloads = () => invoke('web_downloads')
+  async function awaitDownload(predicate, description) {
+    try { return await until(async () => (await downloads()).find(predicate), description) }
+    catch (cause) {
+      const requests = [...fixtureRequests, ...proxyRequests].filter(url => url.includes('/download/'))
+      throw new Error(`${cause.message}; tasks=${JSON.stringify(await downloads())}; requests=${JSON.stringify(requests)}`)
+    }
+  }
+  async function checkDownload(name, entryId, contents) {
+    const task = await awaitDownload(item => item.fileName === name && item.entryId === entryId && item.state === 'complete', `completed ${name}`)
+    assert(task.canOpenFolder)
+    assert.deepEqual(await readFile(join(downloadDirectory, name)), Buffer.from(contents))
+    return task
+  }
+  async function clickDownloadInPage(page, element) {
+    await until(() => page.evaluate(`document.readyState === 'complete' && document.visibilityState === 'visible' && innerWidth > 150 && innerHeight > 100`), 'download source page ready')
+    await page.command('Page.bringToFront')
+    await page.evaluate(`(() => {
+      document.querySelector('#download-trigger')?.remove()
+      const trigger = ${element}
+      trigger.id = 'download-trigger'
+      trigger.textContent = 'Download fixture'
+      trigger.addEventListener('click', event => { if (event.isTrusted) trigger.dataset.clicked = 'yes' }, { once: true })
+      if (!trigger.isConnected) document.body.append(trigger)
+      trigger.focus()
+    })()`)
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+    await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' })
+    await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' })
+    await until(() => page.evaluate(`document.querySelector('#download-trigger')?.dataset.clicked === 'yes'`), 'trusted click in download source page')
+  }
+  const pageDownload = (page, url, name = '') => clickDownloadInPage(page, `(() => {
+    const link = document.createElement('a')
+    link.href = ${url}
+    if (${JSON.stringify(name)}) link.download = ${JSON.stringify(name)}
+    return link
+  })()`)
+  async function openDownloads() {
+    await until(() => shell.evaluate(`document.querySelector('.download-button')?.getAttribute('aria-expanded') === 'false'`), 'download launcher ready')
+    await shell.evaluate(`document.querySelector('.download-button').click()`)
+    await until(() => overlay.evaluate(`Boolean(document.querySelector('.download-panel[open]'))`), 'download overlay opens')
+  }
+  async function closeDownloads() {
+    await overlay.evaluate(`document.querySelector('.download-panel button[aria-label="关闭下载面板"]').click()`)
+    await until(async () => (await invoke('overlay_status')).request?.phase === 'closed', 'download overlay closed')
+  }
   const click = async label => {
     await until(() => shell.evaluate(`(() => { const button = document.querySelector('button[aria-label=${JSON.stringify(label)}]'); return button && !button.disabled })()`), `enabled button ${label}`)
     return shell.evaluate(`document.querySelector('button[aria-label=${JSON.stringify(label)}]').click()`)
   }
   await until(() => shell.evaluate(`Boolean(document.querySelector('button[aria-label="浏览器"]'))`), 'browser navigation')
+  const captionButtons = await shell.evaluate(`(window.captionButtons = [...document.querySelectorAll('.window-chrome button')]).length`)
+  assert.equal(captionButtons, 4)
+  const readCaption = () => shell.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('.window-chrome button')]
+    return {
+      sameButtons: buttons.every((button, index) => button === window.captionButtons[index]),
+      positions: buttons.map(button => {
+        const { top, right, left, width, height } = button.getBoundingClientRect()
+        const hit = document.elementFromPoint(left + width / 2, top + height / 2)
+        return { top: Math.round(top), right: Math.round(innerWidth - right), hit: button.contains(hit) }
+      }),
+    }
+  })()`)
+  const initialCaption = await readCaption()
+  assert(initialCaption.positions.every(position => position.hit))
   let workspace = await invoke('workspace_snapshot')
   assert.equal(workspace.browserSupported, true)
   assert.equal(workspace.configPath, join(data, 'workspace.json'))
@@ -198,6 +314,7 @@ try {
   assert.deepEqual(migratedEmpty.defaultProxy, { mode: 'system' })
   assert.equal(migratedEmpty.browserSidebar.width, 240)
   assert.equal(await shell.evaluate(`document.querySelectorAll('.web-surface').length`), 0)
+  assert.deepEqual(await readCaption(), initialCaption)
   passed('browser starts empty and migrates legacy settings without losing their values')
   await click('添加网页')
   await until(() => overlay.evaluate(`Boolean(document.querySelector('dialog[open] input'))`), 'add webpage dialog')
@@ -209,6 +326,7 @@ try {
   const page = await connectProfile(join(data, 'web-profiles', entry.id), target => target.url.startsWith(fixtureUrl))
   connections.push(page)
   await until(() => page.evaluate('document.title === "Fixture /start"'), 'initial webpage load')
+  assert.deepEqual(await readCaption(), initialCaption)
   assert.equal(JSON.parse(await readFile(join(data, 'workspace.json'), 'utf8')).version, 4)
   assert.equal(await shell.evaluate(`document.querySelectorAll('.primary-nav .site-monogram').length`), 0)
   assert.equal(await shell.evaluate(`document.querySelectorAll('.fixed-page').length`), 1)
@@ -339,6 +457,9 @@ try {
   await overlay.evaluate(`Array.from(document.querySelectorAll('.page-action-dialog button')).find(button => button.textContent === '上移').click()`)
   await until(async () => (await invoke('workspace_snapshot')).entries.filter(entry => entry.editable)[0].id === secondEntry.id, 'fixed page order persisted')
   await until(() => overlay.evaluate('!document.querySelector("dialog[open]")'), 'page reorder overlay closed')
+  // CDP pointer input needs the main target active after the overlay hides.
+  await until(async () => (await invoke('overlay_status')).request?.phase === 'closed', 'native page reorder closed')
+  await shell.command('Page.bringToFront')
   assert.equal(await shell.evaluate(`document.querySelector('.fixed-page.is-active .fixed-page-button').getAttribute('aria-label')`), entry.title)
   assert((await page.evaluate('document.cookie')).includes('entry_cookie=first'))
   passed('background page menu targets its own entry and reorders without switching or losing login data')
@@ -386,6 +507,7 @@ try {
     await shell.command('Emulation.setDeviceMetricsOverride', { width, height: 760, deviceScaleFactor: 1, mobile: false })
     await until(() => shell.evaluate(`(() => { const root = document.querySelector('.browser-workspace'); return document.documentElement.scrollWidth <= innerWidth && root.classList.contains('is-compact') === (root.getBoundingClientRect().width < 720) })()`), `fixed-page layout at ${width}px`)
     assert(await shell.evaluate(`(() => { const list = document.querySelector('.fixed-pages'); return list.scrollWidth <= list.clientWidth })()`), `fixed-page list overflow at ${width}px`)
+    assert.deepEqual(await readCaption(), initialCaption, `window actions stay anchored at ${width}px`)
     if (width === 480) {
       const narrowShot = await shell.command('Page.captureScreenshot', { format: 'png' })
       await writeFile(join(data, 'screenshots', 'fixed-pages-compact-480.png'), Buffer.from(narrowShot.data, 'base64'))
@@ -399,20 +521,117 @@ try {
   await until(() => shell.evaluate(`document.querySelectorAll('.fixed-page').length === 2`), 'temporary layout fixtures removed')
   passed('six viewport sizes preserve sidebar preferences without horizontal overflow')
 
+  await page.evaluate(`document.querySelector('#popup').click()`)
+  const downloadPopup = await connectProfile(join(data, 'web-profiles', entry.id), target => target.url.endsWith('/popup'))
+  connections.push(downloadPopup)
+  await pageDownload(downloadPopup, `'/download/popup'`)
+  await checkDownload('oriel-check-popup.txt', entry.id, 'popup attachment')
+  await downloadPopup.evaluate('window.close()')
+
+  await pageDownload(page, `'/download/attachment'`)
+  const firstDownload = await checkDownload(attachmentName, entry.id, 'first attachment')
+  await pageDownload(page, `'/download/duplicate'`)
+  const duplicate = await awaitDownload(item => item.id !== firstDownload.id && item.entryId === entry.id
+    && item.fileName.startsWith('oriel-check-attachment') && item.state === 'complete', 'same-name attachment')
+  assert.notEqual(duplicate.fileName, firstDownload.fileName)
+  assert.equal(await readFile(join(downloadDirectory, firstDownload.fileName), 'utf8'), 'first attachment')
+  assert.equal(await readFile(join(downloadDirectory, duplicate.fileName), 'utf8'), 'second attachment')
+  await clickDownloadInPage(page, `(() => {
+    const form = document.createElement('form')
+    form.method = 'post'
+    form.action = '/download/authenticated'
+    const button = document.createElement('button')
+    form.append(button)
+    document.body.append(form)
+    return button
+  })()`)
+  await checkDownload('oriel-check-post.txt', entry.id, 'authenticated POST export')
+  await pageDownload(page, `'data:text/plain,inline%20export'`, 'oriel-check-data.txt')
+  await checkDownload('oriel-check-data.txt', entry.id, 'inline export')
+  passed('attachments and popup downloads land on disk, duplicate names preserve contents, and authenticated POST and data exports work')
+
+  await pageDownload(page, `'/download/slow'`)
+  const slow = await awaitDownload(item => item.fileName === 'oriel-check-slow.bin' && item.state === 'active' && item.receivedBytes > 0, 'slow download progress')
+  await pageDownload(page, `'/download/slow'`)
+  const parallel = await awaitDownload(item => item.id !== slow.id && item.fileName.startsWith('oriel-check-slow') && item.state === 'active', 'parallel same-name download')
+  assert.notEqual(parallel.fileName, slow.fileName)
+  await invoke('web_download_action', { id: parallel.id, action: 'cancel' })
+  const canceled = await awaitDownload(item => item.id === parallel.id && item.state === 'canceled', 'parallel download canceled')
+  assert.equal(canceled.canOpenFolder, false)
+  await openDownloads()
+  assert.equal(await page.evaluate('document.visibilityState'), 'visible', 'native page stays visible behind download overlay')
+  for (const [action, state] of [['暂停 oriel-check-slow.bin', 'paused'], ['继续 oriel-check-slow.bin', 'active']]) {
+    const selector = JSON.stringify(`.download-panel button[aria-label="${action}"][aria-disabled="false"]`)
+    await until(() => overlay.evaluate(`Boolean(document.querySelector(${selector}))`), `available ${action}`)
+    await overlay.evaluate(`document.querySelector(${selector}).click()`)
+    await awaitDownload(item => item.id === slow.id && item.state === state, `native download ${state}`)
+  }
+  await closeDownloads()
+  await click('首页')
+  await checkDownload('oriel-check-slow.bin', entry.id, slowDownload)
+  await click('浏览器')
+  await pageDownload(page, `'/download/interrupted'`)
+  const interrupted = await awaitDownload(item => item.fileName === 'oriel-check-interrupted.txt' && item.state === 'failed' && item.error, 'download interruption exposed')
+  assert.equal((await downloads()).filter(item => item.fileName === interrupted.fileName).length, 1)
+  assert(interrupted.canResume)
+  await openDownloads()
+  const retryDownload = 'button[aria-label="重试 oriel-check-interrupted.txt"][aria-disabled="false"]'
+  await until(() => overlay.evaluate(`Boolean(document.querySelector(${JSON.stringify(retryDownload)}))`), 'download failure and retry visible')
+  recoverInterruptedDownload = true
+  await overlay.evaluate(`document.querySelector(${JSON.stringify(retryDownload)}).click()`)
+  const recovered = await checkDownload(interrupted.fileName, entry.id, recoveredDownload)
+  assert.equal(recovered.id, interrupted.id)
+  await closeDownloads()
+  await until(() => shell.evaluate(`document.activeElement?.classList.contains('download-button')`), 'download overlay restores focus')
+  passed('download overlay controls pause/resume/cancel and retry, merges automatic retry events, and preserves background downloads on navigation')
+
   const external = join(data, 'external-plugin')
   await mkdir(external)
-  await writeFile(join(external, 'plugin.json'), JSON.stringify({ schemaVersion: 1, id: 'check.external', name: 'External', version: '1', capabilities: ['web-page'], entries: [{ id: 'page', title: 'External webpage', kind: 'web-page', url: `${fixtureUrl}/external` }] }))
+  await writeFile(join(external, 'plugin.json'), JSON.stringify({ schemaVersion: 2, id: 'check.external', name: 'External', version: '1', capabilities: ['web-page'], entries: [{ id: 'page', title: 'External webpage', kind: 'web-page', presentation: 'application', url: `${fixtureUrl}/external` }] }))
   let updated = await invoke('workspace_settings', { defaultProxy: { mode: 'custom', address: `http://127.0.0.1:${proxyPort}` }, pluginDirectories: [external] })
   assert(updated.entries.some(item => item.id === 'check.external.page'))
   await click('重新加载接入')
   await until(() => shell.evaluate(`Boolean(document.querySelector('button[aria-label="External webpage"]'))`), 'external manifest navigation')
   await click('External webpage')
   assert.equal(await shell.evaluate(`document.querySelector('.browser-sidebar')`), null)
+  assert.deepEqual(await readCaption(), initialCaption)
+  passed('the same download and window controls stay anchored on home, browser and plugin views')
   await invoke('web_navigate', { entryId: 'check.external.page', url: 'http://oriel-proxy.test/probe' })
   await until(() => proxyRequests.some(url => url.includes('oriel-proxy.test/probe')), 'default HTTP proxy request')
   passed('external webpage registration without recompilation and default HTTP proxy')
+  const pluginPage = await connectProfile(join(data, 'web-profiles', 'check.external.page'), target => target.url.startsWith('http://oriel-proxy.test/'))
+  connections.push(pluginPage)
+  await invoke('web_navigate', { entryId: 'check.external.page', url: 'http://oriel-proxy.test/download/proxied' })
+  await checkDownload('oriel-check-proxy.txt', 'check.external.page', 'proxied plug-in download')
+  await invoke('web_navigate', { entryId: 'check.external.page', url: 'http://oriel-proxy.test/blob-export' })
+  await until(() => pluginPage.evaluate(`location.pathname === '/blob-export' && document.readyState === 'complete'`), 'fresh plug-in export page')
+  // Runtime.evaluate supplies a user gesture for the plug-in's export handler.
+  // Ordinary and parallel downloads above also exercise trusted native input.
+  await pluginPage.evaluate(`(() => {
+    const link = document.createElement('a')
+    link.download = 'oriel-check-plugin.txt'
+    link.href = URL.createObjectURL(new Blob(['plug-in export'], { type: 'text/plain' }))
+    document.body.append(link)
+    link.click()
+  })()`)
+  const pluginDownload = await checkDownload('oriel-check-plugin.txt', 'check.external.page', 'plug-in export')
+  assert.equal(pluginDownload.source, 'External')
+  await openDownloads()
+  await until(() => overlay.evaluate(`document.querySelector('.download-tasks')?.textContent.includes('oriel-check-plugin.txt') && document.querySelector('.download-tasks')?.textContent.includes('oriel-check-post.txt')`), 'one panel shows browser and plugin tasks')
+  for (const width of [1100, 480, 390]) {
+    await overlay.command('Emulation.setDeviceMetricsOverride', { width, height: 660, deviceScaleFactor: 1, mobile: false })
+    assert(await overlay.evaluate(`(() => { const panel = document.querySelector('.download-panel'); const bounds = panel.getBoundingClientRect(); return bounds.left >= 7 && bounds.right <= innerWidth - 7 && panel.scrollWidth <= panel.clientWidth })()`))
+  }
+  await overlay.command('Emulation.clearDeviceMetricsOverride')
+  const downloadShot = await overlay.command('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join(data, 'screenshots', 'download-panel.png'), Buffer.from(downloadShot.data, 'base64'))
+  await closeDownloads()
+  passed('tool layout shares the download panel and supports proxied files and Blob export')
 
   const socksEntryId = (await invoke('workspace_save_entry', { id: null, title: 'SOCKS fixture', url: 'http://oriel-socks.test/probe', proxy: { mode: 'custom', address: `socks5://127.0.0.1:${socksPort}` } })).entries.find(item => item.title === 'SOCKS fixture').id
+  // Include the directly registered fixture in the UI before exercising
+  // later settings events that distinguish newly added pages from edits.
+  await click('重新加载接入')
   await invoke('web_show', { entryId: socksEntryId, bounds: { x: 100, y: 150, width: 600, height: 400 }, visible: true })
   await until(() => socksRequests > 0, 'SOCKS5 network request')
   passed('per-entry SOCKS5 proxy')

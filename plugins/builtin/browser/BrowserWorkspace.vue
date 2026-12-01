@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppIcon from '../../../src/components/AppIcon.vue'
 import SiteIcon from '../../../src/components/SiteIcon.vue'
 import PluginHeaderActions from '../../../src/components/PluginHeaderActions.vue'
-import WindowControls from '../../../src/components/WindowControls.vue'
 import { defaultBrowserSidebar, errorText, hideWebSurface, hostCommand, type BrowserSidebar, type PluginViewProps, type WebEntry, type WorkspaceSnapshot } from '../../../src/lib/workspace'
 import BrowserView from './BrowserView.vue'
 import { showOverlay } from '../../../src/lib/workspace'
@@ -239,7 +238,7 @@ onUnmounted(() => {
       <div v-if="error" class="browser-error" role="alert"><span>{{ error }}</span><button class="text-button" type="button" @click="error = ''">关闭</button></div>
       <BrowserView v-if="current" :slot-entry="entry" :entry="current" :workspace="workspace" :selected-id="selectedId" :supported="supported" :writable="writable" :suspended="suspended || menuOpen || resizing" @edit="emit('edit', $event)" @settings="emit('settings')" @preparations="emit('preparations', $event)" />
       <template v-else>
-        <header class="browser-toolbar browser-empty-toolbar"><div class="toolbar-drag-spacer" data-tauri-drag-region></div><PluginHeaderActions :entry="entry" :busy="false" :can-reload="false" @settings="emit('settings')" @preparations="emit('preparations')" /><WindowControls /></header>
+        <header class="browser-toolbar browser-empty-toolbar"><div class="toolbar-drag-spacer" data-tauri-drag-region></div><PluginHeaderActions :entry="entry" :busy="false" :can-reload="false" @settings="emit('settings')" @preparations="emit('preparations')" /></header>
         <div class="browser-empty fixed-browser-empty"><AppIcon name="globe" /><p>添加网页，放在手边。</p><button class="primary-button" type="button" :disabled="!writable" @click="emit('add')">添加网页</button></div>
       </template>
     </div>

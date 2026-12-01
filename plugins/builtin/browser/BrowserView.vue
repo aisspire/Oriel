@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, useTemplateRef } from 'vue'
 import AppIcon from '../../../src/components/AppIcon.vue'
-import WindowControls from '../../../src/components/WindowControls.vue'
 import PluginHelp from '../../../src/components/PluginHelp.vue'
 import PluginHeaderActions from '../../../src/components/PluginHeaderActions.vue'
 import { useWebSession } from '../../../src/composables/useWebSession'
@@ -56,7 +55,6 @@ function openPasswords() { void open('passwords') }
         <button v-if="entry.editable" class="plain-icon" type="button" aria-label="网页设置" title="网页设置" :disabled="!writable || busy" @click="emit('edit', entry)"><AppIcon name="settings" /></button>
         <button v-else class="plain-icon" type="button" aria-label="工作台设置" title="工作台设置" :disabled="!writable || busy" @click="emit('settings')"><AppIcon name="settings" /></button>
       </div>
-      <WindowControls class="browser-window-controls" />
     </header>
     <div v-if="preparing" class="browser-error" role="status"><span>{{ entry.preparation ? '正在执行前置程序…' : '正在准备前置资源，可打开提供方页面处理认证。' }}</span></div>
     <div v-if="error || state.error" class="browser-error" role="alert">

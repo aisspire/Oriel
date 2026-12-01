@@ -1,10 +1,12 @@
 import { ref } from 'vue'
 import { getDesktopApi } from './desktop'
 
+export interface DownloadAnchor { top: number; right: number }
 export interface OverlayShowOptions {
-  mode: 'settings' | 'add' | 'edit' | 'preparations' | 'help' | 'passwords' | 'tool-menu' | 'page-menu'
+  mode: 'settings' | 'add' | 'edit' | 'preparations' | 'help' | 'passwords' | 'tool-menu' | 'page-menu' | 'downloads'
   entryId?: string
   confirmRemove?: boolean
+  downloadAnchor?: DownloadAnchor
 }
 export interface OverlayRequest extends OverlayShowOptions { requestId: number }
 export interface OverlayFailure { stage: string; message: string; infrastructure: boolean }

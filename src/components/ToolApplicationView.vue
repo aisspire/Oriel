@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef } from 'vue'
 import AppIcon from './AppIcon.vue'
-import WindowControls from './WindowControls.vue'
 import PluginHelp from './PluginHelp.vue'
 import PluginHeaderActions from './PluginHeaderActions.vue'
 import { useWebSession } from '../composables/useWebSession'
@@ -32,7 +31,6 @@ function settings() { emit('settings') }
       <PluginHeaderActions :entry="entry" :busy="busy" :can-reload="available && Boolean(state.url)" @reload="run('web_action', { action: 'reload' })" @settings="settings" @preparations="emit('preparations', $event)" />
       <PluginHelp :entry="entry" @active="helpOpen = $event" />
       <button class="plain-icon" type="button" aria-label="应用操作" title="应用操作" aria-haspopup="dialog" :disabled="menuOpening || busy" @click="openMenu"><AppIcon name="more" /></button>
-      <WindowControls />
     </header>
     <div v-if="preparing" class="browser-error" role="status">{{ entry.preparation ? '正在执行前置程序…' : '正在准备前置资源，可打开提供方处理认证。' }}</div>
     <div v-if="error || state.error" class="browser-error" role="alert"><span>{{ error || state.error }}</span><button class="text-button" type="button" :disabled="busy" @click="state.error ? run('web_action', { action: 'reload' }) : retry()">重试</button></div>
@@ -46,6 +44,6 @@ function settings() { emit('settings') }
 </template>
 
 <style scoped>
-.application-toolbar { display: flex; align-items: center; flex-shrink: 0; min-height: 36px; background: var(--shell); border-bottom: 1px solid var(--line); }
+.application-toolbar { display: flex; align-items: center; flex-shrink: 0; min-height: var(--titlebar-height); padding-right: var(--titlebar-controls-width); background: var(--shell); border-bottom: 1px solid var(--line); }
 .application-drag-region { flex: 1; align-self: stretch; min-width: 32px; }
 </style>

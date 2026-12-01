@@ -2,6 +2,7 @@
 
 mod overlay_state;
 mod preparation_platform;
+mod web_downloads;
 mod web_pages;
 #[cfg(target_os = "windows")]
 mod window_frame;
@@ -49,6 +50,8 @@ fn main() {
             web_pages::web_session_state,
             web_pages::web_clear_passwords,
             web_pages::web_favicon,
+            web_downloads::web_downloads,
+            web_downloads::web_download_action,
             window_overlay::overlay_ready,
             window_overlay::overlay_presented,
             window_overlay::overlay_show,

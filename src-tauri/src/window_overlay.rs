@@ -12,10 +12,18 @@ pub enum OverlayMode {
     Preparations,
     Help,
     Passwords,
+    Downloads,
     #[serde(rename = "tool-menu")]
     ToolMenu,
     #[serde(rename = "page-menu")]
     PageMenu,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DownloadAnchor {
+    pub top: u32,
+    pub right: u32,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -26,6 +34,8 @@ pub struct OverlayRequest {
     pub entry_id: Option<String>,
     #[serde(default)]
     pub confirm_remove: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_anchor: Option<DownloadAnchor>,
 }
 
 use super::overlay_state::{Failure, Phase, State};

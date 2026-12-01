@@ -125,7 +125,13 @@ fn publish(
     Ok(())
 }
 
-pub async fn initialize(view: &Webview, app: AppHandle, id: String, label: String) -> Result<()> {
+pub async fn initialize(
+    view: &Webview,
+    app: AppHandle,
+    id: String,
+    label: String,
+    download_source: String,
+) -> Result<()> {
     with_core(view, move |core| {
         configure(&core)?;
         apply_theme(&core, &app)?;
@@ -219,17 +225,20 @@ pub async fn initialize(view: &Webview, app: AppHandle, id: String, label: Strin
             }));
             core.add_NavigationCompleted(&handler, &mut 0)?;
         }
-        publish(&app, &id, &label, &core, None, None)
+        publish(&app, &id, &label, &core, None, None)?;
+        crate::web_downloads::attach(&core, app, id, label, download_source)
     })
     .await
 }
 
-pub fn initialize_popup(window: &tauri::WebviewWindow) {
+pub fn initialize_popup(window: &tauri::WebviewWindow, id: String, download_source: String) {
     let app = window.app_handle().clone();
+    let label = window.label().to_owned();
     let _ = window.with_webview(move |platform| {
         let result = unsafe { platform.controller().CoreWebView2() }.and_then(|core| {
             configure(&core)?;
-            apply_theme(&core, &app)
+            apply_theme(&core, &app)?;
+            crate::web_downloads::attach(&core, app, id, label, download_source)
         });
         if let Err(error) = result {
             eprintln!("Popup WebView2 initialization failed: {error}");

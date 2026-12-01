@@ -17,7 +17,13 @@ mod platform;
 mod platform {
     use super::*;
     pub struct ProcessWatch;
-    pub async fn initialize(_: &Webview, _: AppHandle, _: String, _: String) -> Result<(), String> {
+    pub async fn initialize(
+        _: &Webview,
+        _: AppHandle,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<(), String> {
         Err("内置浏览器目前支持 Windows 桌面。".into())
     }
     pub async fn action(_: &Webview, _: String) -> Result<(), String> {
@@ -382,6 +388,11 @@ impl WebPages {
             url: url.clone(),
             ..Default::default()
         };
+        let download_source = if entry.editable {
+            entry.entry.title.clone()
+        } else {
+            entry.plugin_name
+        };
         self.sessions.lock().unwrap().insert(
             id.to_owned(),
             Session {
@@ -396,6 +407,8 @@ impl WebPages {
             let popup_profile = profile.clone();
             let popup_proxy = proxy.clone();
             let parent_label = label.clone();
+            let popup_entry = id.to_owned();
+            let popup_source = download_source.clone();
             let builder = tauri::webview::WebviewBuilder::new(
                 &label,
                 tauri::WebviewUrl::External("about:blank".parse().unwrap()),
@@ -425,7 +438,7 @@ impl WebPages {
                 let builder = apply_popup_proxy(builder, &popup_proxy);
                 match builder.build() {
                     Ok(window) => {
-                        platform_popup_init(&window);
+                        platform_popup_init(&window, popup_entry.clone(), popup_source.clone());
                         tauri::webview::NewWindowResponse::Create { window }
                     }
                     Err(_) => tauri::webview::NewWindowResponse::Deny,
@@ -449,7 +462,9 @@ impl WebPages {
             }
         };
         view.hide().map_err(|e| e.to_string())?;
-        if let Err(error) = platform::initialize(&view, app.clone(), id.to_owned(), label).await {
+        if let Err(error) =
+            platform::initialize(&view, app.clone(), id.to_owned(), label, download_source).await
+        {
             let _ = view.close();
             self.sessions.lock().unwrap().remove(id);
             return Err(format!("网页初始化失败：{error}"));
@@ -555,11 +570,11 @@ fn apply_popup_proxy<'a>(
     }
     builder
 }
-fn platform_popup_init(window: &tauri::WebviewWindow) {
+fn platform_popup_init(window: &tauri::WebviewWindow, id: String, source: String) {
     #[cfg(windows)]
-    platform::initialize_popup(window);
+    platform::initialize_popup(window, id, source);
     #[cfg(not(windows))]
-    let _ = window;
+    let _ = (window, id, source);
 }
 
 /// Every application command has a caller guard in addition to Tauri's per-view ACL.

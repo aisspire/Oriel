@@ -25,6 +25,7 @@ const confirmRemove = ref(false)
 const openingDialog = ref(false)
 const preparationPanel = ref(false)
 const preparationEntryId = ref<string>()
+const downloadsOpen = ref(false)
 
 let dialogTrigger: HTMLElement | null = null
 function rememberTrigger() { dialogTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null }
@@ -124,7 +125,7 @@ onUnmounted(() => {
 
 <template>
   <a class="skip-link" href="#workspace">跳到主要内容</a>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'has-window-chrome': desktop, 'has-download-control': workspace?.browserSupported }">
     <aside class="sidebar" aria-label="主侧边栏" data-tauri-drag-region>
       <a class="brand-link" href="#workspace" aria-label="Oriel 首页" @click="selectedId = 'home'">
         <img :src="iconSource" alt="" width="44" height="44" />
@@ -158,7 +159,7 @@ onUnmounted(() => {
       </div>
     </aside>
     <main id="workspace" class="workspace" :class="{ 'has-web-entry': current }" tabindex="-1">
-      <WindowChrome v-if="!current" />
+      <WindowChrome :downloads="workspace?.browserSupported" :webpage="Boolean(current)" @downloads-active="downloadsOpen = $event" />
       <div v-if="error || appearanceError || workspace?.diagnostics.length" class="workspace-notice" role="alert">
         <p v-if="error">{{ error }}</p>
         <p v-if="appearanceError">主题同步：{{ appearanceError }}</p>
@@ -168,7 +169,7 @@ onUnmounted(() => {
       </div>
       <component
         :is="resolvePluginView(current)" v-if="current && workspace" :entry="current" :workspace="workspace" :selected-id="browserSelectedId" :supported="workspace.browserSupported"
-        :writable="workspace.writable" :suspended="modal !== null || preparationPanel" @preparations="openPreparations" @edit="editEntry" @settings="openDialog('settings')" @add="openDialog('add')"
+        :writable="workspace.writable" :suspended="modal !== null || preparationPanel || downloadsOpen" @preparations="openPreparations" @edit="editEntry" @settings="openDialog('settings')" @add="openDialog('add')"
         @select="browserSelectedId = $event" @updated="saved"
       />
       <OrielShowcase v-else :paused="motionPaused" />

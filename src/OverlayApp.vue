@@ -5,9 +5,11 @@ import EntryActionDialog from './components/EntryActionDialog.vue'
 import WorkspaceDialog from './components/WorkspaceDialog.vue'
 import PreparationPanel from './components/PreparationPanel.vue'
 import DocumentContent from './components/DocumentContent.vue'
+import DownloadPanel from './components/DownloadPanel.vue'
 import { useAppearance } from './composables/useAppearance'
 import { getDesktopApi } from './lib/desktop'
 import { OverlayContentError, OverlayReceiver } from './lib/overlayReceiver'
+import type { DownloadAnchor } from './lib/overlay'
 import { useDialogDismiss } from './composables/useDialogDismiss'
 import { hostCommand, loadWorkspace, type OverlayRequest, type WebEntry, type WorkspaceSnapshot } from './lib/workspace'
 
@@ -20,6 +22,7 @@ const preparationEntryId = ref<string>()
 const helpEntry = ref<WebEntry>()
 const helpDialog = ref<HTMLDialogElement>()
 const helpText = ref('')
+const downloadAnchor = ref<DownloadAnchor>()
 let currentRequest: number | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let alive = true
@@ -50,8 +53,8 @@ async function handleSaved(snapshot: WorkspaceSnapshot) {
 }
 async function prepare(request: OverlayRequest) {
   const themeRevision = getThemeRevision()
-  const snapshot = await loadWorkspace()
-  const entry = snapshot.entries.find(e => e.id === request.entryId)
+  const snapshot = request.mode === 'downloads' ? undefined : await loadWorkspace()
+  const entry = snapshot?.entries.find(e => e.id === request.entryId)
   if (['edit', 'help', 'passwords', 'tool-menu', 'page-menu'].includes(request.mode) && !entry) throw new OverlayContentError('目标网页已不存在。')
   if (['edit', 'page-menu'].includes(request.mode) && !entry?.editable) throw new OverlayContentError('此网页不能编辑。')
   let text = ''
@@ -62,12 +65,13 @@ async function prepare(request: OverlayRequest) {
   return async () => {
     currentRequest = request.requestId
     workspace.value = snapshot
-    if (snapshot.theme) calibrateTheme(snapshot.theme, themeRevision)
+    if (snapshot?.theme) calibrateTheme(snapshot.theme, themeRevision)
     dialogEntry.value = entry
     confirmRemove.value = Boolean(request.confirmRemove)
     preparationEntryId.value = request.entryId
     helpEntry.value = entry
     helpText.value = text
+    downloadAnchor.value = request.downloadAnchor
     mode.value = request.mode
     await nextTick()
     if (currentRequest !== request.requestId) return
@@ -115,8 +119,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="mode && workspace" class="overlay-backdrop">
-    <div class="overlay-container">
+  <div v-if="mode" class="overlay-backdrop" :class="{ 'downloads-backdrop': mode === 'downloads' }">
+    <DownloadPanel v-if="mode === 'downloads'" :anchor="downloadAnchor" @close="close" />
+    <div v-else-if="workspace" class="overlay-container">
       <!-- 工作台设置 / 添加网页 / 编辑网页 -->
       <WorkspaceDialog
         v-if="mode === 'settings' || mode === 'add' || mode === 'edit'"
@@ -211,6 +216,10 @@ body.is-overlay {
 
 [data-theme='dark'] .overlay-backdrop {
   background: rgba(10, 11, 16, 0.42);
+}
+
+.overlay-backdrop.downloads-backdrop {
+  background: transparent;
 }
 
 .overlay-container {
